@@ -1,4 +1,6 @@
 @echo off
+setlocal
+cd /d "%~dp0"
 title PCB Converter - Build Script
 echo ============================================
 echo  PCB Pick and Place Converter - Build
@@ -7,19 +9,32 @@ echo.
 
 REM Instalar dependencias (caso nao tenha)
 echo [1/3] Verificando dependencias...
-pip install openpyxl pyinstaller --quiet
+python -m pip install openpyxl pyinstaller --quiet
+if errorlevel 1 (
+    echo [ERRO] Falha ao instalar dependencias com pip.
+    pause
+    exit /b 1
+)
 
 echo.
 echo [2/3] Gerando executavel...
-pyinstaller --onefile --windowed --name "PCB Converter" --add-data "README.md;." converter_app.py
+python -m PyInstaller --onefile --windowed --name "PCB Converter" --add-data "README.md;." converter_app.py
+if errorlevel 1 (
+    echo.
+    echo [ERRO] Falha na geracao do executavel com PyInstaller.
+    pause
+    exit /b 1
+)
 
 echo.
 echo [3/3] Limpando arquivos temporarios...
-if exist "PCB Converter.spec" del "PCB Converter.spec"
+if exist "PCB Converter.spec" del /f /q "PCB Converter.spec"
 if exist "build" rmdir /s /q build
 
 echo.
 echo ============================================
-echo  Executavel gerado em: dist\PCB Converter.exe
+echo  Executavel gerado com sucesso!
+echo  Local: %~dp0dist\PCB Converter.exe
 echo ============================================
 pause
+
