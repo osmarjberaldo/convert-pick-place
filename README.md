@@ -224,6 +224,12 @@ Nas abas BOM/PCBWay, selecione um componente na tabela e clique em um dos **7 si
 
 ---
 
+## 📝 Fluxo de Git (Automação)
+
+- Ao receber o comando **`git ok`**, realizar **`git commit`** e **`git push`** das alterações rastreadas (sem incluir arquivos temporários como `__pycache__/`).
+
+---
+
 ## 👨‍💻 Autor
 
 Criado por **DevOsmar**
