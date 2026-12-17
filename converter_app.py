@@ -638,6 +638,11 @@ PCBWAY_CENTROID_COLUMNS = [
 ]
 
 
+def _normalize_designator(raw):
+    """Normalize a single designator so spaces don't split it in JLCPCB."""
+    return re.sub(r"\s+", "_", str(raw).strip())
+
+
 def convert_to_pcl(parsed_rows):
     """Convert Pick and Place rows to PC PCL format."""
     converted = []
@@ -649,19 +654,19 @@ def convert_to_pcl(parsed_rows):
         x_val = row.get("Center-X(mm)", "0")
         y_val = row.get("Center-Y(mm)", "0")
         try:
-            x_fmt = f"{float(x_val):.4f} mm"
+            x_fmt = f"{float(x_val):.4f}mm"
         except (ValueError, TypeError):
-            x_fmt = f"{x_val} mm"
+            x_fmt = f"{x_val}mm"
         try:
-            y_fmt = f"{float(y_val):.4f} mm"
+            y_fmt = f"{float(y_val):.4f}mm"
         except (ValueError, TypeError):
-            y_fmt = f"{y_val} mm"
+            y_fmt = f"{y_val}mm"
 
         raw_layer = row.get("Layer", "Top").strip()
         layer = layer_map.get(raw_layer, raw_layer) or "Top"
 
         converted.append({
-            "Designator": row.get("Designator", ""),
+            "Designator": _normalize_designator(row.get("Designator", "")),
             "Mid X": x_fmt,
             "Mid Y": y_fmt,
             "Layer": layer,
@@ -734,25 +739,26 @@ BOM_COLUMNS = ["Comment", "Designator", "Footprint", "JLCPCB Part #"]
 
 
 def _split_designators(raw_designator):
-    """Split comma-separated designators into a clean list."""
-    return [d.strip() for d in str(raw_designator).split(",") if d.strip()]
+    """Split comma-separated designators into a clean, normalized list."""
+    return [_normalize_designator(d) for d in str(raw_designator).split(",") if d.strip()]
 
 
 def convert_to_bom(parsed_rows):
     """
-    Convert Pick and Place rows to BOM format.
-    Groups components by Comment (value field), case-insensitive.
+    Convert Pick and Place rows to JLCPCB BOM format.
+    Groups components by Comment (value) and Footprint, case-insensitive.
     """
     groups = {}
     for row in parsed_rows:
         comment = (row.get("Comment") or row.get("Name") or "").strip()
+        footprint = (row.get("Footprint") or "").strip()
         if not comment:
             continue
-        key = comment.upper()  # case-insensitive grouping
+        key = (comment.upper(), footprint.upper())  # case-insensitive grouping
         if key not in groups:
             groups[key] = {
                 "designators": [],
-                "description": row.get("Description", ""),
+                "footprint": footprint,
                 "comment_orig": comment,
             }
         groups[key]["designators"].extend(_split_designators(row.get("Designator", "")))
@@ -766,9 +772,9 @@ def convert_to_bom(parsed_rows):
             int("".join(filter(str.isdigit, d))) if any(c.isdigit() for c in d) else 0
         ))
         result.append({
-            "Comment": g["description"] or g["comment_orig"],
-            "Designator": ", ".join(desigs),
-            "Footprint": g["comment_orig"],
+            "Comment": g["comment_orig"],
+            "Designator": ",".join(desigs),
+            "Footprint": g["footprint"] or g["comment_orig"],
             "JLCPCB Part #": "",
         })
     return result
