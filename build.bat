@@ -9,7 +9,7 @@ echo.
 
 REM Instalar dependencias (caso nao tenha)
 echo [1/3] Verificando dependencias...
-python -m pip install openpyxl pyinstaller --quiet
+python -m pip install --upgrade openpyxl pyinstaller --quiet
 if errorlevel 1 (
     echo [ERRO] Falha ao instalar dependencias com pip.
     pause

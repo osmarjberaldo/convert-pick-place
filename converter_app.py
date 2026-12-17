@@ -9,7 +9,10 @@ Cross-platform GUI (Windows & Linux).
 
 import os
 import sys
+import io
+import re
 import csv
+import zipfile
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
 from tkinter import (
@@ -565,12 +568,32 @@ def parse_csv_file(filepath):
     return rows
 
 
+def load_workbook_safe(filepath, data_only=True):
+    """Load an XLSX workbook, sanitizing non-standard Altium style attributes like xxid if needed."""
+    try:
+        return openpyxl.load_workbook(filepath, data_only=data_only)
+    except TypeError as exc:
+        if "xxid" not in str(exc) and "CellStyle" not in str(exc):
+            raise
+        buf = io.BytesIO()
+        with zipfile.ZipFile(filepath, "r") as zin, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "xl/styles.xml":
+                    text = data.decode("utf-8", errors="replace")
+                    text = re.sub(r'''\s+xxid\s*=\s*(?:"[^"]*"|'[^']*')''', "", text)
+                    data = text.encode("utf-8")
+                zout.writestr(item, data)
+        buf.seek(0)
+        return openpyxl.load_workbook(buf, data_only=data_only)
+
+
 def parse_xlsx_file(filepath):
-    """Parse an XLSX Pick and Place file using the active sheet."""
+    """Parse an XLSX Pick and Place or BOM file using the active sheet."""
     if not HAS_OPENPYXL:
         raise ImportError("openpyxl is required. Install with: pip install openpyxl")
 
-    wb = openpyxl.load_workbook(filepath, data_only=True)
+    wb = load_workbook_safe(filepath, data_only=True)
     ws = wb.active
     rows = []
     headers = []
@@ -579,15 +602,20 @@ def parse_xlsx_file(filepath):
             vals = [str(v).strip() if v is not None else "" for v in row]
             if not any(vals):
                 continue
-            if "Designator" in vals and "Center-X(mm)" in vals:
+            if not headers and "Designator" in vals and sum(1 for v in vals if v) >= 2:
                 headers = vals
                 continue
             if headers:
-                rows.append({
+                entry = {
                     headers[i]: vals[i] if i < len(vals) else ""
                     for i in range(len(headers))
                     if headers[i]
-                })
+                }
+                if not any(entry.values()):
+                    continue
+                if "Comment" not in entry and "Name" in entry:
+                    entry["Comment"] = entry["Name"]
+                rows.append(entry)
     finally:
         wb.close()
     return rows
@@ -705,6 +733,11 @@ def convert_to_pcbway_centroid(parsed_rows):
 BOM_COLUMNS = ["Comment", "Designator", "Footprint", "JLCPCB Part #"]
 
 
+def _split_designators(raw_designator):
+    """Split comma-separated designators into a clean list."""
+    return [d.strip() for d in str(raw_designator).split(",") if d.strip()]
+
+
 def convert_to_bom(parsed_rows):
     """
     Convert Pick and Place rows to BOM format.
@@ -712,7 +745,7 @@ def convert_to_bom(parsed_rows):
     """
     groups = {}
     for row in parsed_rows:
-        comment = row.get("Comment", "").strip()
+        comment = (row.get("Comment") or row.get("Name") or "").strip()
         if not comment:
             continue
         key = comment.upper()  # case-insensitive grouping
@@ -722,7 +755,7 @@ def convert_to_bom(parsed_rows):
                 "description": row.get("Description", ""),
                 "comment_orig": comment,
             }
-        groups[key]["designators"].append(row.get("Designator", ""))
+        groups[key]["designators"].extend(_split_designators(row.get("Designator", "")))
 
     result = []
     for key in sorted(groups.keys()):
@@ -745,11 +778,11 @@ def convert_to_pcbway_bom(parsed_rows):
     """Convert Pick and Place rows to PCBWay BOM CSV format."""
     groups = {}
     for row in parsed_rows:
-        comment = row.get("Comment", "").strip()
+        comment = (row.get("Comment") or row.get("Name") or "").strip()
         footprint = row.get("Footprint", "").strip()
         description = row.get("Description", "").strip()
-        designator = row.get("Designator", "").strip()
-        if not comment and not designator:
+        designators = _split_designators(row.get("Designator", ""))
+        if not comment and not designators:
             continue
 
         key = (comment.upper(), footprint.upper(), description.upper())
@@ -760,8 +793,7 @@ def convert_to_pcbway_bom(parsed_rows):
                 "footprint": footprint,
                 "description": description,
             }
-        if designator:
-            groups[key]["designators"].append(designator)
+        groups[key]["designators"].extend(designators)
 
     result = []
     for item_no, key in enumerate(sorted(groups.keys()), 1):
@@ -905,11 +937,33 @@ PIX_KEY = "osmarjunioberaldo@hotmail.com"
 DEV_URL = "https://github.com/DevOsmar"
 
 
+def _upgrade_dependencies_background():
+    """Silently upgrade openpyxl in the background when running from Python source."""
+    if getattr(sys, "frozen", False):
+        return
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--upgrade", "openpyxl", "--quiet"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except Exception:
+        pass
+
+
 def ensure_dependencies(parent=None, lang=None):
-    """Check and auto-install openpyxl."""
+    """Check and auto-install/upgrade openpyxl."""
     global openpyxl, HAS_OPENPYXL, Font, Alignment, Border, Side, PatternFill
+    is_frozen = getattr(sys, "frozen", False)
     if HAS_OPENPYXL:
+        if not is_frozen:
+            import threading
+            threading.Thread(target=_upgrade_dependencies_background, daemon=True).start()
         return True
+
+    if is_frozen:
+        return False
 
     def t(key, **kw):
         if lang is not None:
@@ -933,7 +987,7 @@ def ensure_dependencies(parent=None, lang=None):
 
     try:
         subprocess.check_call(
-            [sys.executable, "-m", "pip", "install", "openpyxl", "--quiet"],
+            [sys.executable, "-m", "pip", "install", "--upgrade", "openpyxl", "--quiet"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         import importlib
@@ -1186,7 +1240,7 @@ class PclTab:
                 self.metadata = {}
                 self.parsed_rows = convert_to_pcl(pr)
             elif ext == ".xlsx":
-                wb = openpyxl.load_workbook(filepath, data_only=True)
+                wb = load_workbook_safe(filepath, data_only=True)
                 ws = wb.active
                 all_rows = []
                 for ri, row in enumerate(ws.iter_rows(values_only=True), 1):
